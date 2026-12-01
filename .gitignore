@@ -3,3 +3,4 @@ backend/.venv/
 backend/storage/
 __pycache__/
 *.pyc
+target/
