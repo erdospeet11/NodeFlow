@@ -79,3 +79,20 @@ Examples:
     - maybe in the left side we can have a file browser that accesses the user's storage repository
 - simple models that parse in data
     - it should be a node 
+
+
+In your project you can handle various flows:
+- i have a simple flow
+- i have a graph orchestrator flow
+    - you can connect your flows together
+
+
+
+- tiny local runner but powerful
+  - DAG walk, typed I/O, logs
+  - export flow spec (JSON/YAML) for external runners
+  - solid contracts (inputs/outputs, errors, retries. then k8s)
+- deploy
+  - local Docker target first
+  - later: K8s Job/Service; Terraform for env bootstrap (not per-run)
+
