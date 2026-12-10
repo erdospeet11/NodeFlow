@@ -10,6 +10,10 @@ pub struct Flow {
     pub running: bool,
     pub locked: bool,
     pub nodes: Vec<CanvasNode>,
+    pub edges: Vec<Edge>,
+    pub next_node_id: u64,
+    pub wire: Option<WireDrag>,
+    pub node_drag: bool,
     pub menu: Option<NodeMenu>,
 }
 
@@ -49,15 +53,34 @@ impl Default for Flow {
             running: false,
             locked: false,
             nodes: Vec::new(),
+            edges: Vec::new(),
+            next_node_id: 1,
+            wire: None,
+            node_drag: false,
             menu: None,
         }
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct CanvasNode {
+    pub id: u64,
     pub kind: NodeKind,
     pub position: Pos2,
+    pub data: NodeData,
+}
+
+#[derive(Clone)]
+pub enum NodeData {
+    None,
+    Input(InputNodeState),
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct InputNodeState {
+    pub selected_file: Option<String>,
+    #[serde(default)]
+    pub collapsed: bool,
 }
 
 pub struct NodeMenu {
@@ -66,6 +89,24 @@ pub struct NodeMenu {
     pub query: String,
     pub focus_search: bool,
     pub rect: Option<Rect>,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct PortRef {
+    pub node: u64,
+    pub port: String,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Edge {
+    pub from: PortRef,
+    pub to: PortRef,
+}
+
+#[derive(Clone)]
+pub struct WireDrag {
+    pub from: PortRef,
+    pub cursor: Pos2,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

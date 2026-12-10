@@ -7,9 +7,13 @@ use eframe::egui::{
 use serde::{Deserialize, Serialize};
 
 mod model;
+mod nodes;
 mod theme;
 
-use model::{CanvasNode, EnvVar, Flow, FlowKind, Genre, NodeKind, NodeMenu, Project};
+use model::{EnvVar, Flow, FlowKind, NodeData, NodeKind, NodeMenu, Project};
+use nodes::{
+    CatalogItem, ensure_inputs_dir, filtered_catalog, new_canvas_node, take_pending_edge,
+};
 use theme::{
     APP_BG, BUTTON, CANVAS, CHROME, DEBUG_FILL, DEBUG_TEXT, DOT, HAIRLINE, HOVER, MUTED,
     SELECTED, START_FILL, START_TEXT, TEXT, apply_theme,
@@ -301,23 +305,43 @@ fn editor(
     );
     let locked = flow.locked;
     let before_pan = flow.scene_rect;
+    let node_drag = flow.wire.is_some() || flow.node_drag;
     let mut scene = egui::Scene::new()
         .zoom_range(MIN_ZOOM..=MAX_ZOOM)
         .scroll_zooms(true)
-        .drag_pan_buttons(egui::DragPanButtons::PRIMARY | egui::DragPanButtons::MIDDLE);
+        .drag_pan_buttons(if node_drag {
+            egui::DragPanButtons::MIDDLE
+        } else {
+            egui::DragPanButtons::PRIMARY | egui::DragPanButtons::MIDDLE
+        });
     if locked {
         scene = scene.sense(Sense::hover());
     }
     let screen_size = canvas_rect.size();
+    let inputs_dir = ensure_inputs_dir(env_path);
     let mut nodes = std::mem::take(&mut flow.nodes);
-    let dragged = scene
+    let mut edges = std::mem::take(&mut flow.edges);
+    let mut wire = flow.wire.take();
+    let interaction = scene
         .show(ui, &mut flow.scene_rect, |ui| {
             paint_dots(ui, screen_size);
-            drag_nodes(ui, &mut nodes)
+            nodes::draw_canvas_nodes(ui, &mut nodes, &edges, &mut wire, &inputs_dir)
         })
         .inner;
+    if let Some(edge) = take_pending_edge(ui.ctx()) {
+        edges.retain(|existing| {
+            !(existing.to.node == edge.to.node && existing.to.port == edge.to.port)
+        });
+        edges.push(edge);
+        wire = None;
+    } else if wire.is_some() && ui.input(|input| input.pointer.any_released()) {
+        wire = None;
+    }
     flow.nodes = nodes;
-    if locked || dragged {
+    flow.edges = edges;
+    flow.wire = wire;
+    flow.node_drag = interaction.pan_locked;
+    if locked || interaction.pan_locked {
         flow.scene_rect = before_pan;
     }
 
@@ -1037,68 +1061,6 @@ fn paint_bug(painter: &egui::Painter, rect: Rect, color: Color32) {
     painter.line_segment([at(3.2, 2.4), at(6.0, 4.0)], stroke);
 }
 
-struct CatalogItem {
-    kind: NodeKind,
-    genre: Genre,
-    label: &'static str,
-    description: &'static str,
-}
-
-const CATALOG: &[CatalogItem] = &[
-    CatalogItem {
-        kind: NodeKind::Input,
-        genre: Genre::Input,
-        label: "Input",
-        description: "Entry point for data",
-    },
-    CatalogItem {
-        kind: NodeKind::Sum,
-        genre: Genre::Process,
-        label: "Sum",
-        description: "Add the numbers together",
-    },
-    CatalogItem {
-        kind: NodeKind::Mean,
-        genre: Genre::Process,
-        label: "Mean",
-        description: "Average of the numbers",
-    },
-    CatalogItem {
-        kind: NodeKind::Min,
-        genre: Genre::Process,
-        label: "Min",
-        description: "Smallest number",
-    },
-    CatalogItem {
-        kind: NodeKind::Max,
-        genre: Genre::Process,
-        label: "Max",
-        description: "Largest number",
-    },
-    CatalogItem {
-        kind: NodeKind::Map,
-        genre: Genre::Process,
-        label: "Map",
-        description: "Apply an operation to each number",
-    },
-    CatalogItem {
-        kind: NodeKind::Train,
-        genre: Genre::Train,
-        label: "Train",
-        description: "Fit a local linear model",
-    },
-    CatalogItem {
-        kind: NodeKind::Output,
-        genre: Genre::Output,
-        label: "Output",
-        description: "Flow result or sink",
-    },
-];
-
-fn catalog_item(kind: NodeKind) -> &'static CatalogItem {
-    CATALOG.iter().find(|item| item.kind == kind).expect("catalog item")
-}
-
 fn open_node_menu(ui: &Ui, canvas: Rect, flow: &mut Flow) {
     let click = ui.input(|input| {
         if !input.pointer.secondary_clicked() {
@@ -1146,10 +1108,9 @@ fn show_node_menu(ui: &Ui, canvas: Rect, flow: &mut Flow) {
 
     if picked.is_some() {
         if let Some(kind) = picked {
-            flow.nodes.push(CanvasNode {
-                kind,
-                position: menu.scene,
-            });
+            let id = flow.next_node_id;
+            flow.next_node_id = flow.next_node_id.saturating_add(1);
+            flow.nodes.push(new_canvas_node(id, kind, menu.scene));
         }
         return;
     }
@@ -1222,19 +1183,6 @@ fn node_menu_contents(ui: &mut Ui, menu: &mut NodeMenu) -> Option<NodeKind> {
     picked
 }
 
-fn filtered_catalog(query: &str) -> Vec<&'static CatalogItem> {
-    let query = query.trim().to_lowercase();
-    CATALOG
-        .iter()
-        .filter(|item| {
-            query.is_empty()
-                || item.label.to_lowercase().contains(&query)
-                || item.description.to_lowercase().contains(&query)
-                || item.genre.label().to_lowercase().contains(&query)
-        })
-        .collect()
-}
-
 fn catalog_row(ui: &mut Ui, item: &CatalogItem) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::click());
     if response.hovered() {
@@ -1260,64 +1208,6 @@ fn catalog_row(ui: &mut Ui, item: &CatalogItem) -> egui::Response {
         MUTED,
     );
     response
-}
-
-fn node_rect(position: Pos2) -> Rect {
-    Rect::from_min_size(position, vec2(168.0, 56.0))
-}
-
-fn drag_nodes(ui: &mut Ui, nodes: &mut [CanvasNode]) -> bool {
-    let mut dragged = false;
-    for (index, node) in nodes.iter_mut().enumerate() {
-        let item = catalog_item(node.kind);
-        let response = ui.interact(
-            node_rect(node.position),
-            ui.scope_id().with(("canvas-node", index)),
-            Sense::click_and_drag(),
-        );
-        if response.dragged() {
-            node.position += response.drag_delta();
-            dragged = true;
-        }
-
-        let rect = node_rect(node.position);
-        let stroke = if response.dragged() || response.hovered() {
-            Stroke::new(1.0, item.genre.color())
-        } else {
-            Stroke::new(1.0, HAIRLINE)
-        };
-        let painter = ui.painter();
-        painter.rect(
-            rect,
-            8.0,
-            Color32::from_rgb(28, 28, 28),
-            stroke,
-            StrokeKind::Inside,
-        );
-        let bar = Rect::from_min_size(rect.left_top() + vec2(8.0, 14.0), vec2(6.0, 28.0));
-        painter.rect_filled(bar, 2.0, item.genre.color());
-        painter.text(
-            rect.left_top() + vec2(24.0, 10.0),
-            Align2::LEFT_TOP,
-            item.label,
-            FontId::proportional(14.0),
-            TEXT,
-        );
-        painter.text(
-            rect.left_top() + vec2(24.0, 30.0),
-            Align2::LEFT_TOP,
-            item.genre.label(),
-            FontId::proportional(12.0),
-            MUTED,
-        );
-
-        if response.dragged() {
-            response.on_hover_and_drag_cursor(egui::CursorIcon::Grabbing);
-        } else {
-            response.on_hover_cursor(egui::CursorIcon::Grab);
-        }
-    }
-    dragged
 }
 
 fn screen_to_scene(screen: Pos2, canvas: Rect, scene: Rect) -> Pos2 {
@@ -1434,13 +1324,33 @@ struct StoredFlow {
     name: String,
     kind: FlowKind,
     nodes: Vec<StoredNode>,
+    #[serde(default)]
+    edges: Vec<StoredEdge>,
+    #[serde(default = "default_next_node_id")]
+    next_node_id: u64,
+}
+
+fn default_next_node_id() -> u64 {
+    1
 }
 
 #[derive(Serialize, Deserialize)]
 struct StoredNode {
+    #[serde(default)]
+    id: u64,
     kind: NodeKind,
     x: f32,
     y: f32,
+    #[serde(default)]
+    selected_file: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredEdge {
+    from_node: u64,
+    from_port: String,
+    to_node: u64,
+    to_port: String,
 }
 
 impl From<&Project> for StoredProject {
@@ -1468,11 +1378,27 @@ impl From<&Flow> for StoredFlow {
                 .nodes
                 .iter()
                 .map(|node| StoredNode {
+                    id: node.id,
                     kind: node.kind,
                     x: node.position.x,
                     y: node.position.y,
+                    selected_file: match &node.data {
+                        NodeData::Input(state) => state.selected_file.clone(),
+                        NodeData::None => None,
+                    },
                 })
                 .collect(),
+            edges: flow
+                .edges
+                .iter()
+                .map(|edge| StoredEdge {
+                    from_node: edge.from.node,
+                    from_port: edge.from.port.clone(),
+                    to_node: edge.to.node,
+                    to_port: edge.to.port.clone(),
+                })
+                .collect(),
+            next_node_id: flow.next_node_id,
         }
     }
 }
@@ -1500,18 +1426,51 @@ impl StoredProject {
 
 impl StoredFlow {
     fn into_flow(self) -> Flow {
+        let mut next_node_id = self.next_node_id.max(1);
+        let nodes: Vec<_> = self
+            .nodes
+            .into_iter()
+            .enumerate()
+            .map(|(index, node)| {
+                let id = if node.id == 0 {
+                    let id = next_node_id;
+                    next_node_id = next_node_id.saturating_add(1);
+                    id
+                } else {
+                    next_node_id = next_node_id.max(node.id.saturating_add(1));
+                    node.id
+                };
+                let _ = index;
+                let mut canvas = new_canvas_node(id, node.kind, pos2(node.x, node.y));
+                if let (NodeKind::Input, Some(file)) = (node.kind, node.selected_file) {
+                    canvas.data = NodeData::Input(model::InputNodeState {
+                        selected_file: Some(file),
+                        collapsed: false,
+                    });
+                }
+                canvas
+            })
+            .collect();
         Flow {
             id: self.id,
             name: self.name,
             kind: self.kind,
-            nodes: self
-                .nodes
+            nodes,
+            edges: self
+                .edges
                 .into_iter()
-                .map(|node| CanvasNode {
-                    kind: node.kind,
-                    position: pos2(node.x, node.y),
+                .map(|edge| model::Edge {
+                    from: model::PortRef {
+                        node: edge.from_node,
+                        port: edge.from_port,
+                    },
+                    to: model::PortRef {
+                        node: edge.to_node,
+                        port: edge.to_port,
+                    },
                 })
                 .collect(),
+            next_node_id,
             ..Flow::default()
         }
     }
@@ -1679,6 +1638,7 @@ fn open_project(name: &str) -> Result<Project, String> {
         project.modified_at = project.created_at;
     }
     let _ = std::fs::create_dir_all(&project.env_path);
+    let _ = ensure_inputs_dir(&project.env_path);
     Ok(project)
 }
 
@@ -1690,6 +1650,7 @@ fn create_project(name: &str) -> Result<Project, String> {
     let now = unix_now();
     let env_path = default_env_path(&name);
     let _ = std::fs::create_dir_all(&env_path);
+    let _ = ensure_inputs_dir(&env_path);
     let project = Project {
         name,
         flows: Vec::new(),
