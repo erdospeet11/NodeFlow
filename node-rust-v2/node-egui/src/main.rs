@@ -97,6 +97,11 @@ impl eframe::App for NodeFlow {
         sidebar(ui, self.project.as_mut().expect("project is open"));
 
         let active = self.project.as_ref().and_then(|project| project.active);
+        let env_path = self
+            .project
+            .as_ref()
+            .map(|project| project.env_path.clone())
+            .unwrap_or_default();
         if let Some(flow) = self
             .project
             .as_mut()
@@ -108,6 +113,7 @@ impl eframe::App for NodeFlow {
             editor(
                 ui,
                 flow,
+                &env_path,
                 &mut self.debugging,
                 &mut self.monitor,
                 &mut self.environment,
@@ -278,13 +284,14 @@ fn empty_state(ui: &mut Ui, project: &mut Project) {
 fn editor(
     ui: &mut Ui,
     flow: &mut Flow,
+    env_path: &str,
     debugging: &mut bool,
     monitor: &mut bool,
     environment: &mut bool,
 ) {
     let header = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 48.0));
     ui.allocate_exact_size(header.size(), Sense::hover());
-    run_bar(ui, header, flow, monitor, environment);
+    run_bar(ui, header, flow, env_path, monitor, environment);
 
     let canvas_rect = ui.available_rect_before_wrap();
     fit_scene_to_canvas(
@@ -324,6 +331,7 @@ fn run_bar(
     ui: &mut Ui,
     header: Rect,
     flow: &Flow,
+    env_path: &str,
     monitor: &mut bool,
     environment: &mut bool,
 ) {
@@ -367,6 +375,9 @@ fn run_bar(
             match label {
                 "Monitor" => *monitor = true,
                 "Environment" => *environment = true,
+                "View files" => {
+                    let _ = open_flow_folder(env_path, flow);
+                }
                 _ => {}
             }
         }
@@ -701,9 +712,47 @@ fn add_flow(project: &mut Project) {
         name: format!("Flow {}", project.next_number),
         ..Flow::default()
     };
+    let _ = ensure_flow_folder(&project.env_path, &flow);
     project.next_id = project.next_id.saturating_add(1);
     project.active = Some(flow.id);
     project.flows.push(flow);
+}
+
+fn flow_folder(env_path: &str, flow: &Flow) -> PathBuf {
+    let mut name = slug(&flow.name);
+    if name.is_empty() {
+        name = format!("flow-{}", flow.id);
+    }
+    PathBuf::from(env_path)
+        .join("flows")
+        .join(format!("{}-{}", flow.id, name))
+}
+
+fn ensure_flow_folder(env_path: &str, flow: &Flow) -> std::io::Result<PathBuf> {
+    let path = flow_folder(env_path, flow);
+    std::fs::create_dir_all(&path)?;
+    Ok(path)
+}
+
+fn open_flow_folder(env_path: &str, flow: &Flow) -> std::io::Result<()> {
+    let path = ensure_flow_folder(env_path, flow)?;
+    open_in_file_manager(&path)
+}
+
+fn open_in_file_manager(path: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open").arg(path).spawn()?;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer").arg(path).spawn()?;
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        std::process::Command::new("xdg-open").arg(path).spawn()?;
+    }
+    Ok(())
 }
 
 fn new_flow_button(ui: &mut Ui) -> egui::Response {
