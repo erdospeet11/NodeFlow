@@ -98,7 +98,15 @@ impl eframe::App for NodeFlow {
             return;
         }
 
-        sidebar(ui, self.project.as_mut().expect("project is open"));
+        if sidebar(ui, self.project.as_mut().expect("project is open")) {
+            self.persist_project();
+            self.monitor = false;
+            self.environment = false;
+            self.debugging = false;
+            self.project = None;
+            self.projects = load_project_names();
+            return;
+        }
 
         let active = self.project.as_ref().and_then(|project| project.active);
         let env_path = self
@@ -129,7 +137,8 @@ impl eframe::App for NodeFlow {
     }
 }
 
-fn sidebar(ui: &mut Ui, project: &mut Project) {
+fn sidebar(ui: &mut Ui, project: &mut Project) -> bool {
+    let mut quit = false;
     egui::Panel::left("sidebar")
         .exact_size(260.0)
         .resizable(false)
@@ -144,7 +153,9 @@ fn sidebar(ui: &mut Ui, project: &mut Project) {
                 add_flow(project);
             }
             ui.add_space(6.0);
+            let footer = 84.0;
             egui::ScrollArea::vertical()
+                .max_height((ui.available_height() - footer).max(0.0))
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     for flow in project.flows.iter() {
@@ -154,7 +165,28 @@ fn sidebar(ui: &mut Ui, project: &mut Project) {
                         }
                     }
                 });
+            ui.add_space(8.0);
+            let _ = sidebar_button(ui, "Settings");
+            ui.add_space(6.0);
+            if sidebar_button(ui, "Quit project").clicked() {
+                quit = true;
+            }
         });
+    quit
+}
+
+fn sidebar_button(ui: &mut Ui, label: &str) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+    let fill = if response.hovered() { HOVER } else { BUTTON };
+    ui.painter().rect_filled(rect, 6.0, fill);
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        FontId::proportional(13.0),
+        TEXT,
+    );
+    response
 }
 
 fn project_gate(ui: &mut Ui, app: &mut NodeFlow) {

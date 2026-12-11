@@ -1,18 +1,18 @@
 //! Input node — project file source.
 //!
 //! - **Inputs:** none (source node)
-//! - **Outputs:** `data` (right socket) — selected file from the project `inputs/` folder
+//! - **Outputs:** `data` (`File`) — selected file from the project `inputs/` folder
 //! - **UI:** Blender-style header, "Input" row, file dropdown, Upload button
 //! - **Behavior:** lists `{env}/inputs/`, can upload files into that folder, remembers selection
 
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{
-    self, Align2, Color32, FontId, Pos2, Rect, Sense, Ui, Vec2, pos2, vec2,
+    self, Align2, FontId, Pos2, Rect, Sense, Ui, Vec2, pos2, vec2,
 };
 
 use super::{PortSide, PortSpec, handle_output_port, paint_node_chrome};
-use crate::model::{CanvasNode, InputNodeState, NodeData, WireDrag};
+use crate::model::{CanvasNode, Genre, InputNodeState, NodeData, WireDrag};
 use crate::theme::{BUTTON, HOVER, MUTED, TEXT};
 
 pub const INPUT_OUTPUT_PORT: &str = "data";
@@ -21,7 +21,7 @@ pub const PORTS: &[PortSpec] = &[PortSpec {
     id: INPUT_OUTPUT_PORT,
     label: "Input",
     side: PortSide::Output,
-    color: Color32::from_rgb(0, 180, 170),
+    ty: super::ValueType::File,
 }];
 
 const WIDTH: f32 = 220.0;
@@ -53,12 +53,18 @@ pub fn list_input_files(inputs_dir: &Path) -> Vec<String> {
 }
 
 fn upload_into(inputs_dir: &Path) -> Option<String> {
+    let start = inputs_dir
+        .canonicalize()
+        .unwrap_or_else(|_| inputs_dir.to_path_buf());
     let path = rfd::FileDialog::new()
         .set_title("Upload input file")
+        .set_directory(&start)
         .pick_file()?;
     let name = path.file_name()?.to_str()?.to_owned();
     let dest = inputs_dir.join(&name);
-    std::fs::copy(&path, &dest).ok()?;
+    if path != dest {
+        std::fs::copy(&path, &dest).ok()?;
+    }
     Some(name)
 }
 
@@ -112,7 +118,9 @@ pub fn draw(
     );
 
     if header_drag.dragged() {
-        node.position += header_drag.drag_delta();
+        let next = node.position + header_drag.drag_delta();
+        // Whole pixels so the fill and the outline stay on the same grid while dragging.
+        node.position = pos2(next.x.round(), next.y.round());
         interacted = true;
     }
 
@@ -129,19 +137,26 @@ pub fn draw(
 
     let rect = Rect::from_min_size(node.position, node_size(node));
     let header = Rect::from_min_size(rect.min, vec2(rect.width(), HEADER_H));
-    paint_node_chrome(ui, rect, HEADER_H, header_drag.hovered(), PORTS[0].color);
+    let outlined = header_drag.hovered() || header_drag.dragged();
+    paint_node_chrome(ui, rect, HEADER_H, outlined, PORTS[0].ty.color());
+
+    let bar = Rect::from_center_size(
+        pos2(rect.left() + 10.0, header.center().y),
+        vec2(4.0, 16.0),
+    );
+    ui.painter().rect_filled(bar, 2.0, Genre::Input.color());
 
     let chevron = if collapsed { "›" } else { "⌄" };
     let title_y = header.center().y;
     ui.painter().text(
-        pos2(rect.left() + PAD_X, title_y),
+        pos2(rect.left() + 20.0, title_y),
         Align2::LEFT_CENTER,
         chevron,
         FontId::proportional(14.0),
         TEXT,
     );
     ui.painter().text(
-        pos2(rect.left() + PAD_X + 16.0, title_y),
+        pos2(rect.left() + 36.0, title_y),
         Align2::LEFT_CENTER,
         "Input",
         FontId::proportional(13.0),
@@ -149,7 +164,7 @@ pub fn draw(
     );
 
     let port = port_center(rect, node, INPUT_OUTPUT_PORT).expect("input port");
-    interacted |= handle_output_port(ui, node.id, INPUT_OUTPUT_PORT, port, PORTS[0].color, wire);
+    interacted |= handle_output_port(ui, node.id, INPUT_OUTPUT_PORT, port, PORTS[0].ty, wire);
 
     if collapsed {
         set_header_cursor(header_drag);

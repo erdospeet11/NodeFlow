@@ -94,6 +94,27 @@ pub enum PortSide {
     Output,
 }
 
+/// Data type carried by a port. Every port of a type uses that type's color.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ValueType {
+    /// A file from the project inputs folder.
+    File,
+}
+
+impl ValueType {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::File => "File",
+        }
+    }
+
+    pub fn color(self) -> Color32 {
+        match self {
+            Self::File => Color32::from_rgb(96, 165, 250),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct PortSpec {
     pub id: &'static str,
@@ -101,7 +122,7 @@ pub struct PortSpec {
     pub label: &'static str,
     #[allow(dead_code)]
     pub side: PortSide,
-    pub color: Color32,
+    pub ty: ValueType,
 }
 
 pub fn ports_for(kind: NodeKind) -> &'static [PortSpec] {
@@ -115,7 +136,7 @@ const GENERIC_PORTS: &[PortSpec] = &[PortSpec {
     id: "in",
     label: "In",
     side: PortSide::Input,
-    color: Color32::from_rgb(96, 165, 250),
+    ty: ValueType::File,
 }];
 
 const NODE_FILL: Color32 = Color32::from_rgb(46, 46, 46);
@@ -215,7 +236,7 @@ fn draw_generic(ui: &mut Ui, node: &mut CanvasNode, wire: &mut Option<WireDrag>)
     );
 
     let port = pos2(rect.left(), rect.center().y);
-    interacted |= handle_input_port(ui, node.id, "in", port, GENERIC_PORTS[0].color, wire);
+    interacted |= handle_input_port(ui, node.id, "in", port, GENERIC_PORTS[0].ty.color(), wire);
 
     if response.dragged() {
         response.on_hover_and_drag_cursor(egui::CursorIcon::Grabbing);
@@ -230,7 +251,7 @@ pub fn handle_output_port(
     node_id: u64,
     port_id: &'static str,
     center: Pos2,
-    color: Color32,
+    ty: ValueType,
     wire: &mut Option<WireDrag>,
 ) -> bool {
     let hit = Rect::from_center_size(center, Vec2::splat(16.0));
@@ -239,7 +260,8 @@ pub fn handle_output_port(
         ui.scope_id().with(("out-port", node_id, port_id)),
         Sense::drag(),
     );
-    paint_port(ui, center, color, response.hovered() || response.dragged());
+    paint_port(ui, center, ty.color(), response.hovered() || response.dragged());
+    response.clone().on_hover_text(ty.label());
 
     if response.drag_started() {
         *wire = Some(WireDrag {
@@ -317,13 +339,8 @@ pub fn take_pending_edge(ctx: &egui::Context) -> Option<Edge> {
 }
 
 fn paint_port(ui: &Ui, center: Pos2, color: Color32, hot: bool) {
-    let painter = ui.painter();
     let radius = if hot { PORT_RADIUS + 1.0 } else { PORT_RADIUS };
-    painter.circle_filled(center, radius, NODE_FILL);
-    painter.circle_stroke(center, radius, Stroke::new(1.5, color));
-    if hot {
-        painter.circle_filled(center, radius - 2.0, color);
-    }
+    ui.painter().circle_filled(center, radius, color);
 }
 
 fn paint_edges(ui: &Ui, nodes: &[CanvasNode], edges: &[Edge]) {
@@ -343,8 +360,8 @@ fn paint_edges(ui: &Ui, nodes: &[CanvasNode], edges: &[Edge]) {
         let color = ports_for(from_node.kind)
             .iter()
             .find(|port| port.id == edge.from.port)
-            .map(|port| port.color)
-            .unwrap_or(Color32::from_rgb(0, 180, 170));
+            .map(|port| port.ty.color())
+            .unwrap_or(ValueType::File.color());
         paint_bezier(ui, start, end, color);
     }
 }
@@ -359,8 +376,8 @@ fn paint_wire_preview(ui: &Ui, nodes: &[CanvasNode], drag: &WireDrag) {
     let color = ports_for(from_node.kind)
         .iter()
         .find(|port| port.id == drag.from.port)
-        .map(|port| port.color)
-        .unwrap_or(Color32::from_rgb(0, 180, 170));
+        .map(|port| port.ty.color())
+        .unwrap_or(ValueType::File.color());
     paint_bezier(ui, start, drag.cursor, color);
 }
 
@@ -388,23 +405,28 @@ pub fn new_canvas_node(id: u64, kind: NodeKind, position: Pos2) -> CanvasNode {
     }
 }
 
-pub(crate) fn paint_node_chrome(ui: &Ui, rect: Rect, header_h: f32, hovered: bool, accent: Color32) {
+pub(crate) fn paint_node_chrome(ui: &Ui, rect: Rect, header_h: f32, active: bool, accent: Color32) {
     let painter = ui.painter();
-    let stroke = if hovered {
-        Stroke::new(1.0, accent)
-    } else {
-        Stroke::new(1.0, Color32::from_rgb(20, 20, 20))
-    };
-    painter.rect(rect, 6.0, NODE_FILL, stroke, StrokeKind::Middle);
-    let header = Rect::from_min_size(rect.min, vec2(rect.width(), header_h));
+    // Fill first, then stroke on top so the header never covers the outline.
+    painter.rect_filled(rect, 6.0, NODE_FILL);
+    let header = Rect::from_min_max(
+        rect.min + vec2(1.0, 1.0),
+        pos2(rect.right() - 1.0, rect.top() + header_h),
+    );
     painter.rect_filled(
         header,
         CornerRadius {
-            nw: 6,
-            ne: 6,
+            nw: 5,
+            ne: 5,
             sw: 0,
             se: 0,
         },
         NODE_HEADER,
     );
+    let stroke = if active {
+        Stroke::new(1.5, accent)
+    } else {
+        Stroke::new(1.0, Color32::from_rgb(58, 58, 58))
+    };
+    painter.rect_stroke(rect, 6.0, stroke, StrokeKind::Inside);
 }
